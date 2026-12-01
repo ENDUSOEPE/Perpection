@@ -320,6 +320,7 @@ function explicitItems(c) {
       key: 'td:' + t.id, min: min, time: time, title: t.title || '',
       sub: (t.status === 'completed') ? '완료' : '',
       kind: 'todo', id: t.id, xp: t.xp, done: t.status === 'completed',
+      status: t.status || 'pending',
       dur: Number(t.duration_minutes) > 0 ? Number(t.duration_minutes) : 30
     };
   }
@@ -396,7 +397,7 @@ function timeRow(c, item) {
   if (item.kind === 'todo') {
     return '<li class="row ' + cls + '" data-pin="1" role="button" tabindex="0" aria-pressed="' +
       (item.done ? 'true' : 'false') + '" data-k="todo" data-id="' + esc(item.id) + '" data-xp="' +
-      (Math.round(Number(item.xp) || 0)) + '" data-prev="' + esc(item.done ? 'in_progress' : 'pending') + '">' + inner + '</li>';
+      (Math.round(Number(item.xp) || 0)) + '" data-prev="' + esc(item.done ? 'in_progress' : (item.status || 'pending')) + '">' + inner + '</li>';
   }
   return '<li class="row ' + cls + '" data-pin="1">' + inner + '</li>';
 }
