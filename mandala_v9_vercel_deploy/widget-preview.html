@@ -31,7 +31,7 @@
     var capEl=document.createElement('div'); capEl.className='cap'; capEl.textContent=cap;
     var f=document.createElement('iframe');
     f.width=String(w); f.height=String(h); f.loading='eager';
-    f.src='/widget?key='+encodeURIComponent(key);
+    f.src='/widget?key='+encodeURIComponent(key)+'&v='+Date.now()+'-'+i;
     cell.appendChild(capEl); cell.appendChild(f); row.appendChild(cell);
   }
 })();
