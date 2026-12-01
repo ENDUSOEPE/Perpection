@@ -8,7 +8,7 @@
  *
  * ①은 오늘 시간이 명시된 일정·업무(캘린더 시작 시간, To-do due_at, 타임테이블에 따로 배치된 항목)를
  * 시간순으로 먼저 보여주고, 지금 30분 슬롯의 고정 만다라 과업은 뒤에 보조로 붙인다.
- * ③은 일정 하나가 한 줄인 1열 목록이다.
+ * ③은 월~일 7칸 가로 주간 캘린더다(요일 칸 안에 그날 일정을 시간순으로 쌓는다).
  *
  * 서버가 Supabase 에서 오늘(Asia/Seoul) 데이터를 읽어 완성된 HTML 을 한 번에 돌려준다.
  * JS 가 실행되지 않아도 네 섹션이 모두 채워져 있고, JS 가 실행되면:
@@ -515,36 +515,81 @@ function renderTodos(c) {
   };
 }
 
+function addDays(dateStr, n) {
+  const p = dateParts(dateStr);
+  if (!p) return dateStr;
+  return new Date(Date.UTC(p.y, p.m - 1, p.d) + n * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * 이번 주 캘린더 — 월~일 7칸 가로 그리드.
+ * 요일 칸 머리에 요일·날짜를 쓰고, 그날 일정을 시간순으로 쌓는다(여러 날 일정은 걸친 날마다 표시).
+ * 칸 하나에 너무 많이 쌓이면 WEEK_MAX_PER_DAY 개까지만 보이고 나머지는 +N 으로 알린다.
+ */
+const WEEK_MAX_PER_DAY = 4;
+
 function renderWeek(c) {
-  const rows = [];
-  const evs = c.events.slice().sort(function (a, b) {
-    const da = String(a.event_date || ''), db = String(b.event_date || '');
-    if (da !== db) return da < db ? -1 : 1;
-    const ta = hhmm(a.start_time), tb = hhmm(b.start_time);
-    return (ta == null ? -1 : ta) - (tb == null ? -1 : tb);
-  });
-  for (const e of evs) {
-    const date = String(e.event_date || '').slice(0, 10);
-    const p = dateParts(date);
-    if (!p) continue;
-    const isToday = date === c.today;
-    const past = date < c.today;
-    const time = e.start_time ? String(e.start_time).slice(0, 5) : '';
-    const multi = e.end_date && String(e.end_date).slice(0, 10) !== date ? '~' : '';
-    rows.push('<li class="wrow' + (isToday ? ' today' : '') + (past ? ' past' : '') + '"' +
-      (past ? ' data-past="1"' : '') + '>' +
-      '<span class="wd2">' + pad2(p.m) + '/' + pad2(p.d) + '<em>' + WEEK[p.dow] + '</em></span>' +
-      '<span class="wt">' + esc(time) + '</span>' +
-      '<span class="wtt">' + esc(multi + (e.title || '')) + '</span></li>');
-  }
   const wk = c.week || { start: c.today, end: c.today };
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const date = addDays(wk.start, i);
+    const p = dateParts(date) || { m: 0, d: 0, dow: 0 };
+    days.push({
+      date: date,
+      day: String(p.d),
+      dow: WEEK[p.dow],
+      isToday: date === c.today,
+      past: date < c.today,
+      items: []
+    });
+  }
+
+  const evs = c.events.slice().sort(function (a, b) {
+    const ta = hhmm(a.start_time), tb = hhmm(b.start_time);
+    const na = ta == null ? 1440 : ta, nb = tb == null ? 1440 : tb;
+    if (na !== nb) return na - nb;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+
+  for (const e of evs) {
+    const sd = String(e.event_date || '').slice(0, 10);
+    if (!sd) continue;
+    const ed = String(e.end_date || sd).slice(0, 10) || sd;
+    const multi = ed > sd;
+    for (const d of days) {
+      if (d.date < sd || d.date > ed) continue;
+      d.items.push({
+        time: e.start_time ? String(e.start_time).slice(0, 5) : '',
+        title: String(e.title || ''),
+        cont: multi && d.date !== sd
+      });
+    }
+  }
+
+  const cells = [];
+  let total = 0;
+  for (const d of days) {
+    total += d.items.length;
+    const shown = d.items.slice(0, WEEK_MAX_PER_DAY);
+    const more = d.items.length - shown.length;
+    const rows = shown.map(function (it) {
+      return '<li class="we' + (it.cont ? ' cont' : '') + '">' +
+        (it.time ? '<span class="wet">' + esc(it.time) + '</span>' : '') +
+        '<span class="wee">' + esc(it.title) + '</span></li>';
+    }).join('');
+    cells.push('<div class="wday' + (d.isToday ? ' today' : '') + (d.past ? ' past' : '') + '"' +
+      ' data-date="' + d.date + '">' +
+      '<div class="wdh"><i>' + d.dow + '</i><b>' + d.day + '</b></div>' +
+      '<ul class="wev">' + rows + (more > 0 ? '<li class="wmore">+' + more + '</li>' : '') + '</ul>' +
+      '</div>');
+  }
+
   const a = dateParts(wk.start), b = dateParts(wk.end);
   const range = a && b ? pad2(a.m) + '/' + pad2(a.d) + '–' + pad2(b.m) + '/' + pad2(b.d) : '';
   return {
     cnt: range,
-    rows: rows,
-    hiddenList: rows.length === 0,
-    hiddenEmpty: rows.length > 0
+    cells: cells.join(''),
+    total: total
   };
 }
 
@@ -631,11 +676,11 @@ const CSS = [
 '  --text:#f2f6fb; --muted:#93a2b6; --dim:#7f8fa3;',
 '  --accent:#8fa4ff; --accent2:#b58cff; --good:#4fd8a4; --danger:#ff7d88;',
 '  --top:max(36px,10.5vh); --gap:5px; --cpad:5px; --rgap:3px; --rh:25px; --wh:22px; --hh:14px; --agap:3px;',
-'  --rfont:12.5px; --hfont:9.5px; --sfont:8.5px; --mfont:8px; --mini:18px; --w1:38px; --w2:32px;',
+'  --rfont:12.5px; --hfont:9.5px; --sfont:8.5px; --mfont:8px; --mini:18px; --w1:38px; --w2:32px; --wfont:8px;',
 '}',
-'html.dense{--top:max(34px,10.5vh);--gap:4px;--cpad:4px;--rgap:2px;--rh:23px;--wh:20px;--hh:13px;--agap:3px;--rfont:12px;--hfont:9px;--sfont:8px;--mfont:7.6px;--mini:16px;--w1:36px;--w2:30px}',
-'html.denser{--top:max(32px,10.5vh);--gap:3px;--cpad:3px;--rgap:2px;--rh:20px;--wh:18px;--hh:12px;--agap:2px;--rfont:11.5px;--hfont:8.5px;--sfont:7.5px;--mfont:7.2px;--mini:14px;--w1:34px;--w2:28px}',
-'html.ultra{--top:max(30px,10.5vh);--gap:2px;--cpad:2px;--rgap:1px;--rh:16px;--wh:17px;--hh:9px;--agap:2px;--rfont:10.5px;--hfont:8px;--sfont:7px;--mfont:6.8px;--mini:12px;--w1:36px;--w2:27px}',
+'html.dense{--top:max(34px,10.5vh);--gap:4px;--cpad:4px;--rgap:2px;--rh:23px;--wh:20px;--hh:13px;--agap:3px;--rfont:12px;--hfont:9px;--sfont:8px;--mfont:7.6px;--mini:16px;--w1:36px;--w2:30px;--wfont:7.8px}',
+'html.denser{--top:max(32px,10.5vh);--gap:3px;--cpad:3px;--rgap:2px;--rh:20px;--wh:18px;--hh:12px;--agap:2px;--rfont:11.5px;--hfont:8.5px;--sfont:7.5px;--mfont:7.2px;--mini:14px;--w1:34px;--w2:28px;--wfont:7.4px}',
+'html.ultra{--top:max(30px,10.5vh);--gap:2px;--cpad:2px;--rgap:1px;--rh:16px;--wh:17px;--hh:9px;--agap:2px;--rfont:10.5px;--hfont:8px;--sfont:7px;--mfont:6.8px;--mini:12px;--w1:36px;--w2:27px;--wfont:7px}',
 '*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}',
 'html,body{margin:0;padding:0;height:100%}',
 'body{background:radial-gradient(120% 55% at 50% 0%,#17202c 0%,#0a0e14 58%,#080b10 100%);',
@@ -720,25 +765,27 @@ const CSS = [
 '.row.ev.past{opacity:.48}',
 'html.ultra .row.ev .sub{display:none}',
 'html.denser .row.ev .et,html.ultra .row.ev .et{font-size:9px}',
-'/* 이번 주 캘린더 — 1열: 일정 하나가 한 줄, 날짜·시간·제목이 시원하게 읽힌다 */',
-'#weekList{overflow:hidden;display:flex;flex-direction:column;gap:var(--rgap);min-width:0}',
-'.wrow{height:var(--wh);display:grid;grid-template-columns:52px 30px minmax(0,1fr);',
-'  align-items:center;gap:0 5px;padding:0 5px;border-radius:5px;border-left:2px solid transparent;',
-'  font-size:var(--rfont);line-height:1.1;overflow:hidden;min-width:0}',
-'.wrow>.wd2{grid-column:1;justify-self:start}',
-'.wrow>.wt{grid-column:2;justify-self:start}',
-'.wrow>.wtt{grid-column:3;min-width:0;max-width:100%}',
-'.wrow.today{background:#1b2532;border-left-color:var(--accent)}',
-'.wrow.today .wd2{color:#dfe8f8}',
-'.wrow.past{opacity:.5}',
-'.wd2{font-size:9.5px;font-weight:800;color:#a9b8cc;font-variant-numeric:tabular-nums;white-space:nowrap;',
-'  font-family:system-ui,sans-serif;letter-spacing:-.2px}',
-'.wd2 em{font-style:normal;font-size:8px;font-weight:700;color:#7d8ca0;margin-left:1px}',
-'.wrow.today .wd2 em{color:var(--accent)}',
-'.wt{font-size:9px;color:#8fa0b5;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.2px}',
-'.wtt{font-size:calc(var(--rfont) - .5px);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.2px}',
-'html.denser .wrow,html.ultra .wrow{grid-template-columns:46px 27px minmax(0,1fr);gap:0 4px;padding:0 4px}',
-'html.denser .wd2{font-size:9px}html.ultra .wd2{font-size:8.5px}',
+'/* 이번 주 캘린더 — 월~일 7칸 가로: 요일 머리 아래에 그날 일정을 시간순으로 쌓는다 */',
+'#weekGrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;min-width:0;overflow:hidden}',
+'.wday{min-width:0;display:flex;flex-direction:column;gap:1px;padding:2px 2px 3px;border-radius:6px;',
+'  background:#111925;border:1px solid #1b2431;overflow:hidden}',
+'.wdh{display:flex;align-items:baseline;justify-content:center;gap:2px;line-height:1;padding-bottom:1px;',
+'  border-bottom:1px solid #1d2733;font-variant-numeric:tabular-nums;white-space:nowrap}',
+'.wdh i{font-style:normal;font-size:calc(var(--wfont) - .6px);font-weight:700;color:#8b9bb0}',
+'.wdh b{font-size:calc(var(--wfont) + .6px);font-weight:800;color:#cfdaea;letter-spacing:-.3px}',
+'.wday.today{background:#1c2a3c;border-color:#4c6693}',
+'.wday.today .wdh{border-bottom-color:#33465f}',
+'.wday.today .wdh i{color:var(--accent)}',
+'.wday.today .wdh b{color:#fff}',
+'.wday.past{opacity:.52}',
+'.wev{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px;min-width:0}',
+'.we{font-size:var(--wfont);font-weight:700;line-height:1.14;letter-spacing:-.2px;color:#dbe4f0;',
+'  overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;min-width:0}',
+'.we .wet{font-size:calc(var(--wfont) - .5px);font-weight:800;color:#9fd0ff;',
+'  margin-right:1.5px;font-variant-numeric:tabular-nums;letter-spacing:-.3px}',
+'.we.cont .wee::before{content:"↳ ";color:#7f8fa3}',
+'.wmore{font-size:calc(var(--wfont) - .6px);font-weight:800;color:#7f8fa3;line-height:1;padding-left:1px}',
+'.wev:empty::after{content:"·";display:block;text-align:center;font-size:10px;line-height:1.5;color:#3d4a5c}',
 'html.ultra .track{display:none}',
 '/* 만다라트 9×9: 영역 3×3 안에 세부 과업 8개 + 가운데 영역 칸 */',
 '.m9{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));',
@@ -929,8 +976,8 @@ const CLIENT_SCRIPT = [
 '    }',
 '  },false);',
 '',
-'  /* ---- 높이 맞춤: 네 섹션은 항상 남기고, 넘칠 때만 To-do·캘린더를 번갈아 줄인다 ---- */',
-'  var nowList=document.getElementById("nowList"),todoList=document.getElementById("todoList"),weekList=document.getElementById("weekList");',
+'  /* ---- 높이 맞춤: 네 섹션은 항상 남기고, 넘칠 때만 To-do·지금 할 일을 줄인다 ---- */',
+'  var nowList=document.getElementById("nowList"),todoList=document.getElementById("todoList");',
 '  var m9=document.getElementById("m9");',
 '  var MIN_TODO=3;',
 '  function kids(el){return el?[].slice.call(el.children):[];}',
@@ -954,14 +1001,6 @@ const CLIENT_SCRIPT = [
 '    for(var i=0;i<a.length;i++){if(a[i].scrollHeight>a[i].clientHeight+2)n++;}',
 '    return n;',
 '  }',
-'  function dropWeek(w,min){',
-'    var t=null;',
-'    if(w.length>min){',
-'      for(var i=0;i<w.length;i++){if(w[i].getAttribute("data-past")==="1"){t=w[i];break;}}',
-'    }',
-'    if(!t)t=w[w.length-1];',
-'    t.hidden=true;',
-'  }',
 '  /* 지금 할 일 목록에서 숨길 수 있는 것은 고정 만다라 과업뿐이다. 오늘 시간이 명시된 일정·업무',
 '     (data-pin=1)는 폭이 모자라도 잘리지 않게 남긴다. */',
 '  function dropNow(n){',
@@ -970,23 +1009,21 @@ const CLIENT_SCRIPT = [
 '    }',
 '    return false;',
 '  }',
-'  var turn=0;',
-'  /* 캘린더는 1열이라 일정 수만큼 줄을 쓴다. 먼저 밀도 단계를 올려가며 To-do만 줄이고, 지금 할 일의',
-'     고정 과업을 그다음에 줄인다. 아주 작은 위젯에서만 캘린더(지난 일정부터)를 줄인다. */',
-'  function dropOne(tMin,weekToo){',
-'    var t=shown(todoList),n=shown(nowList),w=shown(weekList);',
+'  /* 이번 주 캘린더는 월~일 7칸 그리드로 항상 남긴다(일정을 숨기지 않는다). 높이가 모자라면',
+'     To-do를 먼저 줄이고, 그다음 지금 할 일의 고정 과업을 줄인다. */',
+'  function dropOne(tMin){',
+'    var t=shown(todoList),n=shown(nowList);',
 '    if(t.length>tMin){t[t.length-1].hidden=true;return true;}',
 '    if(dropNow(n)) return true;',
-'    if(weekToo&&w.length>1){dropWeek(w,1);return true;}',
 '    return false;',
 '  }',
 '  function resetRows(){',
-'    var a=[].concat(kids(nowList),kids(todoList),kids(weekList));',
+'    var a=[].concat(kids(nowList),kids(todoList));',
 '    for(var i=0;i<a.length;i++) a[i].hidden=false;',
 '  }',
-'  function fitLevel(tMin,weekToo,floor){',
+'  function fitLevel(tMin,floor){',
 '    turn=0;',
-'    for(var g=0;g<80&&tight(floor);g++){if(!dropOne(tMin,weekToo))break;}',
+'    for(var g=0;g<80&&tight(floor);g++){if(!dropOne(tMin))break;}',
 '    return !tight(floor);',
 '  }',
 '  function tuneFont(){',
@@ -999,7 +1036,7 @@ const CLIENT_SCRIPT = [
 '  }',
 '  /* 글자를 작게 만드는 것보다 만다라트 몫을 줄이는 쪽을 먼저 시도해 읽기 좋은 크기를 지킨다. */',
 '  var FLOORS=[0.40,0.33,0.27,0.22];',
-'  /* 아주 작은 위젯: 이번 주 일정을 먼저 지키도록 To-do를 1개까지 줄이고 만다라트 몫도 낮춘다 */',
+'  /* 아주 작은 위젯: To-do를 1개까지 줄이고 만다라트 몫도 낮춘다(캘린더는 그대로 둔다) */',
 '  var SMALL_FLOORS=[0.22,0.16];',
 '  function syncCount(){',
 '    var el=document.getElementById("nowCnt");',
@@ -1019,16 +1056,16 @@ const CLIENT_SCRIPT = [
 '      for(var j=0;j<FLOORS.length;j++){',
 '        html.className=levels[i];',
 '        resetRows();',
-'        if(fitLevel(MIN_TODO,false,FLOORS[j])){finish(levels[i],FLOORS[j]);return;}',
+'        if(fitLevel(MIN_TODO,FLOORS[j])){finish(levels[i],FLOORS[j]);return;}',
 '      }',
 '    }',
 '    html.className="ultra";',
 '    for(var k=0;k<SMALL_FLOORS.length;k++){',
 '      resetRows();',
-'      if(fitLevel(1,true,SMALL_FLOORS[k])){finish("ultra+",SMALL_FLOORS[k]);return;}',
+'      if(fitLevel(1,SMALL_FLOORS[k])){finish("ultra+",SMALL_FLOORS[k]);return;}',
 '    }',
 '    resetRows();',
-'    fitLevel(1,true,0.14);',
+'    fitLevel(1,0.14);',
 '    if(window.scrollY)window.scrollTo(0,0);',
 '    finish("ultra-min",0.14);',
 '  }',
@@ -1096,8 +1133,7 @@ function widgetHtml(c) {
     '      <span class="label">이번 주 캘린더</span>\n' +
     '      <span class="cnt" id="weekCnt">' + esc(week.cnt) + '</span>\n' +
     '    </div>\n' +
-    '    <ul class="list week" id="weekList"' + (week.hiddenList ? ' hidden' : '') + '>' + week.rows.join('') + '</ul>\n' +
-    '    <div class="empty" id="weekEmpty"' + (week.hiddenEmpty ? ' hidden' : '') + '>이번 주 일정 없음</div>\n' +
+    '    <div id="weekGrid">' + week.cells + '</div>\n' +
     '  </section>\n' +
     '\n' +
     '  <section class="card" id="secM">\n' +
