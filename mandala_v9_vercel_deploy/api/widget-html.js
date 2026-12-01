@@ -15,12 +15,34 @@
  *   - 위젯 높이에 맞춰 위아래 공백 없이 네 섹션이 화면을 꽉 채운다(fit).
  *   - 과업/To-do 를 탭하면 POST /api/widget/toggle 로 완료 체크/해제(낙관적 UI + 실패 시 롤백).
  *   - 만다라트 영역 칸을 탭하면 그 영역 8개 과업 시트가 열려 거기서도 체크할 수 있다.
+ *
+ * 만다라트 9×9 색 규칙(2026-12-01): 분야마다 오늘 과업 8개에 우선순위가 있고,
+ *   - 아직 안 한 과업 중 우선순위가 가장 높은 1개만 그 분야 색(.mi.on)으로 켜진다.
+ *   - 완료한 과업은 까맣게 꺼진다(.mi.done). 그래서 8개를 다 하면 그 분야는 전부 까매진다.
+ *   - 켜진 칸을 완료하면 그 분야의 다음 순위 칸으로 색이 넘어간다(SSR·클라이언트 동일 규칙).
  */
 
 const { getConfig, checkKey, fetchWidgetData, kstParts, pad2 } = require('../lib/widget-data');
 
 const TZ = 'Asia/Seoul';
 const AREA_COLORS = ['#8fa4ff', '#b58cff', '#4fd8a4', '#ffc75f', '#59c8f5', '#ff9e80', '#b9e05f', '#7ee0d5'];
+
+/**
+ * 분야별 오늘 과업 우선순위(1순위 → 8순위). 사진의 하루 흐름(근전 → 출근후 → 일과중 → 일과후 → 퇴근후) 기준.
+ * tasks.name 과 정확히 같게 둔다. 목록에 없는 과업은 뒤로 보낸다.
+ */
+const AREA_PRIORITY = {
+  '信': ['아침 기도', '감사', '새벽예배', '성경 읽기', '성경필사', '점심기도', '회개', '저녁기도'],
+  '心': ['침구 정리', '하루시작', '자기사명서', '카네기 회독', '감정관찰', '참기', '타인을 돕기', '점심휴식'],
+  '體': ['체중/상태 측정', '팔굽', '근력운동', '테니스 연습', '달리기', '윗몸', '식단 관리', '컨디셔닝 운동'],
+  '學': ['영어공부', '회화 공부', '자격증 공부', '단어 공부', '기억술 훈련', '지식 기록', '전공공부', '공부내용 복습'],
+  '能': ['칼기상', '오늘 TOP3 선정', '교범 공부', '문서 단축키 숙달', '자리 정리', '방 정리', '결산', '칼취침'],
+  '讀': ['일반 독서', '목표 독서 설정', '역량 독서', '독서노트', '핵심내용 요약', '읽은 내용 설명', '공부 독서', '좋은 문장 수집'],
+  '才': ['경제 뉴스', '시장 흐름 확인', '금리 환율 확인', '지출 확인', '기업 공부', '불주공 복습', '보유 기업 점검', '매매일지'],
+  '筆': ['더북데이 집필', '글감만들기', '글좋질문', '필사', '생각 기록', '1일1연재', '원고집필', '하루 일기']
+};
+const AREA_SLUG_TO_NAME = { faith: '信', mind: '心', fitness: '體', study: '學', work: '能', reading: '讀', finance: '才', writing: '筆' };
+const PRIO_NONE = 99;
 const URGENCY_ORDER = { TOP: -100, A: 0, B: 1, C: 2 };
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 const DAY_FIRST = 4 * 60;       // 04:00
@@ -111,6 +133,43 @@ function buildCtx(data) {
 
 function dailyTasks(c) {
   return c.tasks.filter(function (t) { return t.frequency === 'daily'; });
+}
+
+/* ---------- 우선순위 ---------- */
+
+/** 분야의 우선순위 목록. 이름(한자)이 우선, 없으면 slug 로 찾는다. */
+function priorityOrder(a) {
+  if (!a) return null;
+  const name = String(a.name == null ? '' : a.name).trim();
+  if (AREA_PRIORITY[name]) return AREA_PRIORITY[name];
+  const bySlug = AREA_SLUG_TO_NAME[String(a.slug || '')];
+  return bySlug && AREA_PRIORITY[bySlug] ? AREA_PRIORITY[bySlug] : null;
+}
+
+/** 과업의 우선순위(0부터). 목록에 없으면 PRIO_NONE. 공백·괄호 차이는 normName 으로 보정한다. */
+function priorityOf(order, name) {
+  if (!order) return PRIO_NONE;
+  const raw = String(name == null ? '' : name).trim();
+  let i = order.indexOf(raw);
+  if (i < 0) {
+    const n = normName(raw);
+    i = order.findIndex(function (x) { return normName(x) === n; });
+  }
+  return i < 0 ? PRIO_NONE : i;
+}
+
+/** 한 분야의 오늘 과업을 우선순위 순서로 정렬한다(같은 순위·목록에 없는 과업은 원래 순서 유지). */
+function sortByPriority(list, order) {
+  if (!order) return list;
+  return list.map(function (t, i) { return { t: t, i: i, p: priorityOf(order, t.name) }; })
+    .sort(function (x, y) { return (x.p - y.p) || (x.i - y.i); })
+    .map(function (x) { return x.t; });
+}
+
+/** 분야의 지금 켜져 있어야 할 과업 = 미완료 중 우선순위가 가장 높은 하나(없으면 null). */
+function activeTask(list, c) {
+  for (const t of list) if (!isDone(c, t.id)) return t;
+  return null;
 }
 
 function isDone(c, id) {
@@ -629,10 +688,13 @@ function coreTile(c, pct) {
 /* 영역 한 칸 = 3×3 미니 그리드 (가운데: 영역 한자 + 오늘 달성, 주변 8칸: 세부 과업) */
 function areaTile(c, a, index, daily) {
   if (!a) return '<div class="ar"><span class="mi e"></span></div>';
-  const list = daily.filter(function (t) { return String(t.area_id) === String(a.id); });
+  const order = priorityOrder(a);
+  const list = sortByPriority(daily.filter(function (t) { return String(t.area_id) === String(a.id); }), order);
   const done = list.filter(function (t) { return isDone(c, t.id); }).length;
   const color = AREA_COLORS[index % AREA_COLORS.length];
   const tasks = list.slice(0, 8);
+  const top = activeTask(tasks, c);
+  const topId = top ? String(top.id) : '';
   const parts = [];
   for (let p = 0; p < 9; p++) {
     if (p === 4) {
@@ -645,10 +707,14 @@ function areaTile(c, a, index, daily) {
     const t = tasks[p < 4 ? p : p - 1];
     if (!t) { parts.push('<span class="mi e"></span>'); continue; }
     const d = isDone(c, t.id);
-    parts.push('<button type="button" class="mi t' + (d ? ' done' : '') + '" style="--c:' + color + '"' +
+    const on = !d && topId === String(t.id);
+    const pr = order ? priorityOf(order, t.name) : PRIO_NONE;
+    parts.push('<button type="button" class="mi t' + (on ? ' on' : '') + (d ? ' done' : '') + '"' +
+      ' style="--c:' + color + '"' +
       ' data-k="task" data-id="' + esc(t.id) + '" data-xp="' + Math.round(Number(t.xp) || 0) + '"' +
-      ' data-area="' + esc(a.id) + '" aria-pressed="' + (d ? 'true' : 'false') + '"' +
-      ' aria-label="' + esc(a.name + ' ' + t.name + (d ? ' 완료' : '')) + '">' +
+      ' data-area="' + esc(a.id) + '"' + (pr === PRIO_NONE ? '' : ' data-prio="' + (pr + 1) + '"') +
+      ' aria-pressed="' + (d ? 'true' : 'false') + '"' +
+      ' aria-label="' + esc(a.name + ' ' + t.name + (d ? ' 완료' : '') + (on ? ' 지금 우선' : '')) + '">' +
       '<span>' + esc(String(t.name || '').replace(/\s+/g, ' ').trim()) + '</span></button>');
   }
   return '<div class="ar" data-a="' + esc(a.id) + '">' + parts.join('') + '</div>';
@@ -656,7 +722,7 @@ function areaTile(c, a, index, daily) {
 
 function areaSheet(c, a, index, daily) {
   const color = AREA_COLORS[index % AREA_COLORS.length];
-  const list = daily.filter(function (t) { return t.area_id === a.id; });
+  const list = sortByPriority(daily.filter(function (t) { return String(t.area_id) === String(a.id); }), priorityOrder(a));
   const done = list.filter(function (t) { return isDone(c, t.id); }).length;
   const rows = list.map(function (t) { return taskRow(c, t); }).join('');
   return '<div class="sh" id="sh-' + esc(a.id) + '" data-area="' + esc(a.id) + '" hidden>' +
@@ -802,7 +868,10 @@ const CSS = [
 'html.m1 .mi>span{max-height:1.3em;white-space:nowrap;text-overflow:ellipsis;word-break:keep-all;line-height:1.2}',
 'html.m1 .mi{line-height:1.15}',
 'html.m1 .mi.ctr{flex-direction:row;gap:1px}',
-'.mi.done{background:var(--c,#8fa4ff);color:#07111a;font-weight:800}',
+'/* 완료한 과업은 까맣게 꺼진다(빈 칸처럼 보이게) */',
+'.mi.done{background:#0a0f16;color:#2c3745;font-weight:700}',
+'/* 지금 켜진 칸 = 그 분야에서 아직 안 한 과업 중 가장 우선순위가 높은 하나 */',
+'.mi.on{background:var(--c,#8fa4ff);color:#07111a;font-weight:800;box-shadow:0 0 6px -1px var(--c,#8fa4ff)}',
 '.mi.e{background:#10161e}',
 '.mi.ctr{flex-direction:column;justify-content:center;gap:0;background:#1a2330;border:1px solid var(--c,#3c4a5e);padding:0}',
 '.mi.ctr .hz{font-family:"Noto Serif KR","HYhaeseo",serif;font-size:calc(var(--mfont) + 1.5px);line-height:.95;color:var(--c,#8fa4ff)}',
@@ -888,11 +957,20 @@ const CLIENT_SCRIPT = [
 '    else { el.className=el.className.replace(/\\s*done/g,""); }',
 '    el.setAttribute("aria-pressed",done?"true":"false");',
 '  }',
+'  /* 한 분야를 다시 그린다: 완료 칸은 까맣게, 안 한 칸 중 가장 앞 순위 하나만 색으로 켠다 */',
 '  function paintArea(aid){',
 '    var ar=document.querySelector(\'.ar[data-a="\'+aid+\'"]\');',
 '    if(!ar)return;',
-'    var ts=ar.querySelectorAll(".mi[data-k]"),d=0;',
-'    for(var i=0;i<ts.length;i++) if(ts[i].className.indexOf("done")>=0) d++;',
+'    var ts=ar.querySelectorAll(".mi[data-k]"),d=0,on=null,best=9999;',
+'    for(var i=0;i<ts.length;i++){',
+'      var el=ts[i];',
+'      if(el.className.indexOf("done")>=0){d++;continue;}',
+'      var p=parseInt(el.getAttribute("data-prio"),10);',
+'      if(!(p>=0))p=9999;',
+'      if(p<best){best=p;on=el;}',
+'    }',
+'    for(var j=0;j<ts.length;j++){ if(ts[j]!==on && ts[j].classList && ts[j].classList.remove) ts[j].classList.remove("on"); }',
+'    if(on && on.classList && on.classList.add) on.classList.add("on");',
 '    var n=ar.querySelector(".ctr .n");',
 '    if(n) n.textContent=d+"/"+ts.length;',
 '    var sh=document.getElementById("sh-"+aid),sc=sh?sh.querySelector(".shCnt"):null;',
