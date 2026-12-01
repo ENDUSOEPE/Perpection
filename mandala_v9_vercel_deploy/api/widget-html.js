@@ -739,8 +739,6 @@ const CSS = [
 '.wtt{font-size:calc(var(--rfont) - .5px);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.2px}',
 'html.denser .wrow,html.ultra .wrow{grid-template-columns:46px 27px minmax(0,1fr);gap:0 4px;padding:0 4px}',
 'html.denser .wd2{font-size:9px}html.ultra .wd2{font-size:8.5px}',
-'html.ultra .wrow .wt{display:none}',
-'html.ultra .wrow{grid-template-columns:52px minmax(0,1fr)}',
 'html.ultra .track{display:none}',
 '/* 만다라트 9×9: 영역 3×3 안에 세부 과업 8개 + 가운데 영역 칸 */',
 '.m9{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));',
