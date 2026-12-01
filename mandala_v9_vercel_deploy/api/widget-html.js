@@ -363,7 +363,7 @@ function explicitItems(c) {
     if (!tids.length && !eids.length && !detail && !extra) continue;
     if (detail || extra) {
       push({
-        key: 'en:' + en.id, min: mins, time: slotLabel(mins), title: detail || extra,
+        key: 'en:' + (en.id || slotLabel(mins)), min: mins, time: slotLabel(mins), title: detail || extra,
         sub: detail && extra ? extra : '', kind: 'time', dur: 30
       });
     }

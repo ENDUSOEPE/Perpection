@@ -178,7 +178,7 @@ async function fetchWidgetData() {
     // 5) 고정 시간표
     sbGet(cfg, 'timetable_fixed?select=slot_time,task_ids&user_id=eq.' + uid),
     // 6) 오늘 시간표 배치 (연결된 캘린더 일정까지)
-    sbGet(cfg, 'timetable_entries?select=slot_time,task_ids,todo_ids,detail_text,extra_text,calendar_event_ids&user_id=eq.' + uid + '&entry_date=eq.' + today),
+    sbGet(cfg, 'timetable_entries?select=id,slot_time,task_ids,todo_ids,detail_text,extra_text,calendar_event_ids&user_id=eq.' + uid + '&entry_date=eq.' + today),
     // 7) 운동 루틴
     sbGet(cfg, 'workout_routines?select=name,max_value&user_id=eq.' + uid + '&active=eq.true&order=sort_order.asc'),
     // 8) 이번 주 일정
