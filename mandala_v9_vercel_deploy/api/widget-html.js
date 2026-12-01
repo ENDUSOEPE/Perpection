@@ -1057,7 +1057,7 @@ const CLIENT_SCRIPT = [
 '      if(!skip&&r.className.indexOf("skip")>=0)r.className=r.className.replace(/\\s*skip/g,"");',
 '    }',
 '  }',
-'  /* 꾹 눌러기(롱프레스) = 완료 대신 오늘 하루만 패스/패스 해제 (localStorage) */',
+'  /* 꾹 누르기(롱프레스) = 완료 대신 오늘 하루만 패스/패스 해제 (localStorage) */',
 '  var LPMS=500,supClick=false,supT=null,lpT=null,lpEl=null,lpX=0,lpY=0,lpId="";',
 '  function lpTarget(t){return t&&t.closest?t.closest("[data-tid]"):null;}',
 '  function lpEnd(){if(lpT){clearTimeout(lpT);lpT=null;}lpEl=null;}',
