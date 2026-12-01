@@ -43,6 +43,44 @@ const AREA_PRIORITY = {
 };
 const AREA_SLUG_TO_NAME = { faith: '信', mind: '心', fitness: '體', study: '學', work: '能', reading: '讀', finance: '才', writing: '筆' };
 const PRIO_NONE = 99;
+
+/**
+ * 하루 5개 시간대(사진 2026-12-01) — 과업 이름 → 시간대 인덱스(0~4).
+ *   0 근전(~05:30 미만) · 1 출근후(05:30~09:00) · 2 일과중(09:00~18:00) · 3 일과후(18:00~20:00) · 4 퇴근후(20:00~)
+ * 현재 시간대(curSlot)보다 앞선 시간대의 미완료 과업은 자동 패스된 것처럼 어둡게 두고, 그 분야의 불빛은
+ * 남은 시간대(slot >= curSlot) 중 우선순위가 가장 높은 1개에만 켠다.
+ */
+const SLOT_TASKS = [
+  ['아침 기도', '감사', '침구 정리', '하루시작', '자기사명서', '체중/상태 측정', '팔굽', '근력운동',
+    '영어공부', '회화 공부', '칼기상', '일반 독서', '더북데이 집필', '글감만들기'],
+  ['새벽예배', '성경 읽기', '성경필사', '카네기 회독', '테니스 연습', '자격증 공부', '단어 공부',
+    '오늘 TOP3 선정', '목표 독서 설정', '역량 독서', '독서노트', '핵심내용 요약', '읽은 내용 설명',
+    '경제 뉴스', '시장 흐름 확인', '금리 환율 확인', '글좋질문', '필사'],
+  ['점심기도', '감정관찰', '참기', '타인을 돕기', '점심휴식', '기억술 훈련', '지식 기록', '교범 공부',
+    '문서 단축키 숙달', '공부 독서', '좋은 문장 수집', '지출 확인', '생각 기록'],
+  ['달리기', '윗몸', '식단 관리', '전공공부', '공부내용 복습', '자리 정리', '기업 공부', '불주공 복습',
+    '보유 기업 점검', '매매일지'],
+  ['회개', '저녁기도', '컨디셔닝 운동', '방 정리', '결산', '칼취침', '1일1연재', '원고집필', '하루 일기']
+];
+const SLOT_ANY = 99;                       // 목록에 없는 과업: 시간대 제한 없이 후보로 둔다
+const SLOT_BOUNDS = [5 * 60 + 30, 9 * 60, 18 * 60, 20 * 60];
+const SLOT_BY_NAME = new Map();
+for (let si = 0; si < SLOT_TASKS.length; si++) {
+  for (const sn of SLOT_TASKS[si]) SLOT_BY_NAME.set(normName(sn), si);
+}
+
+/** KST 분 단위 시각 → 현재 시간대 인덱스(0~4) */
+function curSlotOf(min) {
+  for (let i = 0; i < SLOT_BOUNDS.length; i++) if (min < SLOT_BOUNDS[i]) return i;
+  return 4;
+}
+
+/** 과업 이름 → 시간대 인덱스. 사진 목록에 없는 과업은 SLOT_ANY. */
+function slotOf(name) {
+  const s = SLOT_BY_NAME.get(normName(name));
+  return s == null ? SLOT_ANY : s;
+}
+
 const URGENCY_ORDER = { TOP: -100, A: 0, B: 1, C: 2 };
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 const DAY_FIRST = 4 * 60;       // 04:00
@@ -127,7 +165,8 @@ function buildCtx(data) {
     today: today,
     parts: parts,
     doneSet: doneSet,
-    now: parts.min
+    now: parts.min,
+    curSlot: curSlotOf(parts.min)
   };
 }
 
@@ -206,6 +245,8 @@ function taskRow(c, t) {
   const aid = t.area_id != null ? String(t.area_id) : '';
   const a = aid ? c.areaById.get(aid) : null;
   const done = isDone(c, t.id);
+  const slot = slotOf(t.name);
+  const subbed = !done && slot < c.curSlot;   // 지난 시간대 → 자동 패스처럼 어둡게
   const subs = [];
   for (const w of workoutsForTask(c, t)) {
     const sets = calcSets(w.max_value);
@@ -214,9 +255,11 @@ function taskRow(c, t) {
     const nm = String(w.name).replace(/^\([^)]*\)\s*/, '');
     subs.push(esc(nm) + ' ' + sets.join('·') + ' (총 ' + total + ')');
   }
-  const attrs = 'data-k="task" data-id="' + esc(t.id) + '" data-xp="' + (Math.round(Number(t.xp) || 0)) + '"' +
+  const attrs = 'data-k="task" data-id="' + esc(t.id) + '" data-tid="' + esc(t.id) + '"' +
+    ' data-slot="' + slot + '"' +
+    ' data-xp="' + (Math.round(Number(t.xp) || 0)) + '"' +
     (aid ? ' data-area="' + esc(aid) + '"' : '');
-  return beginRow('', attrs, done) +
+  return beginRow(subbed ? 'slotpast' : '', attrs, done) +
     '<span class="title">' +
     (a ? '<span class="han" style="--c:' + areaColor(c, a) + '">' + esc(a.name) + '</span>' : '') +
     esc(t.name) + '</span>' +
@@ -693,7 +736,8 @@ function areaTile(c, a, index, daily) {
   const done = list.filter(function (t) { return isDone(c, t.id); }).length;
   const color = AREA_COLORS[index % AREA_COLORS.length];
   const tasks = list.slice(0, 8);
-  const top = activeTask(tasks, c);
+  /* 불빛은 아직 안 했고 지난 시간대도 아닌 과업 중 우선순위가 가장 높은 하나 */
+  const top = activeTask(tasks.filter(function (t) { return slotOf(t.name) >= c.curSlot; }), c);
   const topId = top ? String(top.id) : '';
   const parts = [];
   for (let p = 0; p < 9; p++) {
@@ -707,14 +751,18 @@ function areaTile(c, a, index, daily) {
     const t = tasks[p < 4 ? p : p - 1];
     if (!t) { parts.push('<span class="mi e"></span>'); continue; }
     const d = isDone(c, t.id);
-    const on = !d && topId === String(t.id);
+    const sl = slotOf(t.name);
+    const ps = !d && sl < c.curSlot;
+    const on = !d && !ps && topId === String(t.id);
     const pr = order ? priorityOf(order, t.name) : PRIO_NONE;
-    parts.push('<button type="button" class="mi t' + (on ? ' on' : '') + (d ? ' done' : '') + '"' +
+    parts.push('<button type="button" class="mi t' + (on ? ' on' : '') + (d ? ' done' : '') + (ps ? ' skip' : '') + '"' +
       ' style="--c:' + color + '"' +
-      ' data-k="task" data-id="' + esc(t.id) + '" data-xp="' + Math.round(Number(t.xp) || 0) + '"' +
+      ' data-k="task" data-id="' + esc(t.id) + '" data-tid="' + esc(t.id) + '"' +
+      ' data-slot="' + sl + '"' +
+      ' data-xp="' + Math.round(Number(t.xp) || 0) + '"' +
       ' data-area="' + esc(a.id) + '"' + (pr === PRIO_NONE ? '' : ' data-prio="' + (pr + 1) + '"') +
       ' aria-pressed="' + (d ? 'true' : 'false') + '"' +
-      ' aria-label="' + esc(a.name + ' ' + t.name + (d ? ' 완료' : '') + (on ? ' 지금 우선' : '')) + '">' +
+      ' aria-label="' + esc(a.name + ' ' + t.name + (d ? ' 완료' : '') + (ps ? ' 지난 시간대' : '') + (on ? ' 지금 우선' : '')) + '">' +
       '<span>' + esc(String(t.name || '').replace(/\s+/g, ' ').trim()) + '</span></button>');
   }
   return '<div class="ar" data-a="' + esc(a.id) + '">' + parts.join('') + '</div>';
@@ -802,6 +850,9 @@ const CSS = [
 '.row.u-b{border-left-color:#59c8f5}',
 '.row.u-c{border-left-color:#8fa0b5}',
 '.row.done{opacity:.55}',
+'/* 지난 시간대에 남은 과업·꾹 눌러 패스한 과업은 완료와 달리 흐리게만 */',
+'.row.slotpast{opacity:.46}',
+'.row.skip{opacity:.4}',
 '.box{flex:none;width:11px;height:11px;border-radius:3.5px;border:1.5px solid #46556b;background:#0e141c;position:relative}',
 '.row.done .box{background:var(--good);border-color:var(--good)}',
 '.row.done .box::after{content:"";position:absolute;left:2.5px;top:0.5px;width:3px;height:6px;',
@@ -868,6 +919,8 @@ const CSS = [
 'html.m1 .mi>span{max-height:1.3em;white-space:nowrap;text-overflow:ellipsis;word-break:keep-all;line-height:1.2}',
 'html.m1 .mi{line-height:1.15}',
 'html.m1 .mi.ctr{flex-direction:row;gap:1px}',
+'/* 지난 시간대(자동 패스) 칸 = 아직 안 했지만 시간이 지나 어둡게 */',
+'.mi.skip{background:#0c1119;color:#4a5768;font-weight:700}',
 '/* 완료한 과업은 까맣게 꺼진다(빈 칸처럼 보이게) */',
 '.mi.done{background:#0a0f16;color:#2c3745;font-weight:700}',
 '/* 지금 켜진 칸 = 그 분야에서 아직 안 한 과업 중 가장 우선순위가 높은 하나 */',
@@ -926,6 +979,14 @@ const CLIENT_SCRIPT = [
 '  var KEY=(function(){var m=/[?&]key=([^&]*)/.exec(location.search);return m?decodeURIComponent(m[1]):"";})();',
 '  var ENDPOINT="/api/widget/toggle";',
 '  var toastT=null;',
+'  /* 시간대 자동 넘김: 지난 시간대 칸은 어둡게, 불빛은 남은 시간대 중 최우선 하나에만 */',
+'  var today=app.getAttribute("data-today")||"";',
+'  var curSlot=parseInt(app.getAttribute("data-curslot"),10);if(!(curSlot>=0))curSlot=0;',
+'  var skipKey="mandala_widget_skip_"+today;',
+'  var skipped={};',
+'  try{var rawSkip=localStorage.getItem(skipKey);if(rawSkip){var oSkip=JSON.parse(rawSkip);if(oSkip&&typeof oSkip==="object")skipped=oSkip;}}catch(e){}',
+'  function saveSkip(){try{localStorage.setItem(skipKey,JSON.stringify(skipped));}catch(e){}}',
+'  function slotNum(el){var v=parseInt(el.getAttribute("data-slot"),10);return v>=0&&v<90?v:99;}',
 '',
 '  function fmt(n){n=Math.round(+n||0);return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g,",");}',
 '  function each(sel,fn){var a=document.querySelectorAll(sel);for(var i=0;i<a.length;i++)fn(a[i]);}',
@@ -957,14 +1018,20 @@ const CLIENT_SCRIPT = [
 '    else { el.className=el.className.replace(/\\s*done/g,""); }',
 '    el.setAttribute("aria-pressed",done?"true":"false");',
 '  }',
-'  /* 한 분야를 다시 그린다: 완료 칸은 까맣게, 안 한 칸 중 가장 앞 순위 하나만 색으로 켠다 */',
+'  /* 한 분야를 다시 그린다: 완료 칸은 까맣게, 지난 시간대·꾹 눌러 패스한 칸은 어둡게,',
+'     남은 칸 중 가장 앞 순위 하나만 색으로 켠다. */',
 '  function paintArea(aid){',
 '    var ar=document.querySelector(\'.ar[data-a="\'+aid+\'"]\');',
 '    if(!ar)return;',
 '    var ts=ar.querySelectorAll(".mi[data-k]"),d=0,on=null,best=9999;',
 '    for(var i=0;i<ts.length;i++){',
-'      var el=ts[i];',
-'      if(el.className.indexOf("done")>=0){d++;continue;}',
+'      var el=ts[i],id=el.getAttribute("data-id")||"";',
+'      var done=el.className.indexOf("done")>=0;',
+'      var skip=!done&&(!!skipped[id]||slotNum(el)<curSlot);',
+'      if(skip&&el.className.indexOf("skip")<0)el.className+=" skip";',
+'      if(!skip&&el.className.indexOf("skip")>=0)el.className=el.className.replace(/\\s*skip/g,"");',
+'      if(done){d++;continue;}',
+'      if(skip)continue;',
 '      var p=parseInt(el.getAttribute("data-prio"),10);',
 '      if(!(p>=0))p=9999;',
 '      if(p<best){best=p;on=el;}',
@@ -975,7 +1042,75 @@ const CLIENT_SCRIPT = [
 '    if(n) n.textContent=d+"/"+ts.length;',
 '    var sh=document.getElementById("sh-"+aid),sc=sh?sh.querySelector(".shCnt"):null;',
 '    if(sc) sc.textContent=d+"/"+ts.length;',
+'    paintSheet(aid);',
 '  }',
+'  /* 분야 시트의 항목도 같은 규칙으로 어둡게·패스 표시를 맞춘다 */',
+'  function paintSheet(aid){',
+'    var sh=document.getElementById("sh-"+aid);',
+'    if(!sh)return;',
+'    var rows=sh.querySelectorAll(".row[data-tid]");',
+'    for(var i=0;i<rows.length;i++){',
+'      var r=rows[i],id=r.getAttribute("data-id")||"";',
+'      var done=r.className.indexOf("done")>=0;',
+'      var skip=!done&&(!!skipped[id]||slotNum(r)<curSlot);',
+'      if(skip&&r.className.indexOf("skip")<0)r.className+=" skip";',
+'      if(!skip&&r.className.indexOf("skip")>=0)r.className=r.className.replace(/\\s*skip/g,"");',
+'    }',
+'  }',
+'  /* 꾹 눌러기(롱프레스) = 완료 대신 오늘 하루만 패스/패스 해제 (localStorage) */',
+'  var LPMS=500,supClick=false,supT=null,lpT=null,lpEl=null,lpX=0,lpY=0,lpId="";',
+'  function lpTarget(t){return t&&t.closest?t.closest("[data-tid]"):null;}',
+'  function lpEnd(){if(lpT){clearTimeout(lpT);lpT=null;}lpEl=null;}',
+'  function lpStart(el,x,y){',
+'    lpEnd();',
+'    if(!el||el.getAttribute("data-k")!=="task")return;',
+'    lpEl=el;lpX=x||0;lpY=y||0;lpId=el.getAttribute("data-id")||"";',
+'    lpT=setTimeout(function(){',
+'      lpT=null;supClick=true;',
+'      if(supT)clearTimeout(supT);',
+'      supT=setTimeout(function(){supClick=false;},1200);',
+'      toggleSkip(lpId,lpEl);',
+'    },LPMS);',
+'  }',
+'  function areaOf(el){',
+'    if(!el)return "";',
+'    var a=el.getAttribute?el.getAttribute("data-area"):"";',
+'    if(a)return a;',
+'    var sh=el.closest?el.closest(".sh"):null;',
+'    return sh?(sh.getAttribute("data-area")||""):"";',
+'  }',
+'  function toggleSkip(id,el){',
+'    if(!id)return;',
+'    var now=!skipped[id];',
+'    if(now)skipped[id]=1;else delete skipped[id];',
+'    saveSkip();',
+'    try{if(navigator.vibrate)navigator.vibrate(20);}catch(e){}',
+'    var aid=areaOf(el)||areaOf(document.querySelector(\'.mi[data-id="\'+id+\'"]\'));',
+'    if(aid)paintArea(aid);',
+'    toast(now?"패스 · 다음 과업":"패스 해제");',
+'  }',
+'  if(window.PointerEvent){',
+'    document.addEventListener("pointerdown",function(ev){if(ev.button&&ev.button!==0)return;var el=lpTarget(ev.target);if(el)lpStart(el,ev.clientX,ev.clientY);},true);',
+'    document.addEventListener("pointermove",function(ev){if(!lpT)return;if(Math.abs((ev.clientX||0)-lpX)>8||Math.abs((ev.clientY||0)-lpY)>8)lpEnd();},true);',
+'    document.addEventListener("pointerup",lpEnd,true);',
+'    document.addEventListener("pointercancel",lpEnd,true);',
+'  }else{',
+'    document.addEventListener("touchstart",function(ev){var tp=ev.touches&&ev.touches[0];if(!tp)return;lpStart(lpTarget(ev.target),tp.clientX,tp.clientY);},true);',
+'    document.addEventListener("touchmove",function(ev){if(!lpT)return;var tp=ev.touches&&ev.touches[0];if(!tp)return;if(Math.abs(tp.clientX-lpX)>10||Math.abs(tp.clientY-lpY)>10)lpEnd();},true);',
+'    document.addEventListener("touchend",lpEnd,true);',
+'    document.addEventListener("touchcancel",lpEnd,true);',
+'  }',
+'  /* 롱프레스로 패스한 직후의 click 은 완료 토글로 가지 않게 막는다 */',
+'  document.addEventListener("click",function(ev){',
+'    if(!supClick)return;',
+'    supClick=false;if(supT){clearTimeout(supT);supT=null;}',
+'    var el=lpTarget(ev.target);',
+'    if(el&&(el.getAttribute("data-id")||"")===lpId){ev.preventDefault();ev.stopPropagation();}',
+'  },true);',
+'  document.addEventListener("contextmenu",function(ev){',
+'    if(lpTarget(ev.target))ev.preventDefault();',
+'  },true);',
+'  each(".ar[data-a]",function(x){paintArea(x.getAttribute("data-a"));});',
 '  function delta(k,done,xp,area){',
 '    var sign=done?1:-1;',
 '    if(k==="task") S.done+=sign;',
@@ -1180,7 +1315,8 @@ function widgetHtml(c) {
   const mandala = renderMandala(c);
 
   return head('MANDALA · 지금') +
-    '<body>\n<main class="wrap" id="app" data-done="' + top.done + '" data-total="' + top.total + '" data-xp="' + top.xp + '">\n' +
+    '<body>\n<main class="wrap" id="app" data-done="' + top.done + '" data-total="' + top.total + '" data-xp="' + top.xp + '"' +
+    ' data-today="' + esc(c.today) + '" data-curslot="' + c.curSlot + '">\n' +
     '  <header class="top">\n' +
     '    <div class="dt"><span id="kDate">' + top.date + '</span><span class="wd" id="kDow">' + top.dow + '</span></div>\n' +
     '    <div class="stat" id="kStat"><b>' + top.done + '/' + top.total + '</b><span class="dot">·</span><b>' + fmtNum(top.xp) + ' XP</b></div>\n' +
