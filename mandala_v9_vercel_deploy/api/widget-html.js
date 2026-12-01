@@ -1009,6 +1009,7 @@ const CLIENT_SCRIPT = [
 '    }',
 '    return false;',
 '  }',
+'  var turn=0;',
 '  /* 이번 주 캘린더는 월~일 7칸 그리드로 항상 남긴다(일정을 숨기지 않는다). 높이가 모자라면',
 '     To-do를 먼저 줄이고, 그다음 지금 할 일의 고정 과업을 줄인다. */',
 '  function dropOne(tMin){',
