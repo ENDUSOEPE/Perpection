@@ -3,8 +3,12 @@
 /**
  * GET /widget?key=<WIDGET_KEY>  →  vercel.json rewrite  →  /api/widget-html
  *
- * 서버 완성형(SSR) 위젯 — 세로 4단.
- *   ① 지금 할 일   ② 오늘 To-do   ③ 이번 주 캘린더   ④ 만다라트(3×3)
+ * 서버 완성형(SSR) 위젯 — 상단 목표 바 + 세로 4단.
+ *   ⓪ 연간·월간·주간 목표 3칸(한 행)   ① 지금 할 일   ② 오늘 To-do   ③ 이번 주 캘린더   ④ 만다라트(3×3)
+ *
+ * ①은 오늘 시간이 명시된 일정·업무(캘린더 시작 시간, To-do due_at, 타임테이블에 따로 배치된 항목)를
+ * 시간순으로 먼저 보여주고, 지금 30분 슬롯의 고정 만다라 과업은 뒤에 보조로 붙인다.
+ * ③은 일정 하나가 한 줄인 1열 목록이다.
  *
  * 서버가 Supabase 에서 오늘(Asia/Seoul) 데이터를 읽어 완성된 HTML 을 한 번에 돌려준다.
  * JS 가 실행되지 않아도 네 섹션이 모두 채워져 있고, JS 가 실행되면:
@@ -22,7 +26,7 @@ const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 const DAY_FIRST = 4 * 60;       // 04:00
 const DAY_LAST = 21 * 60 + 30;  // 21:30 (slot ends 22:00)
 const SET_RATIOS = [0.45, 0.45, 0.40, 0.35, 0.35];
-const NOW_MAX = 3;
+const NOW_FIXED_MAX = 2;
 const TODO_MAX = 8;
 const URGENCY_CLASS = { TOP: 'top', A: 'a', B: 'b', C: 'c' };
 
@@ -96,6 +100,7 @@ function buildCtx(data) {
     entries: Array.isArray(data.entries) ? data.entries : [],
     workouts: Array.isArray(data.workouts) ? data.workouts : [],
     events: Array.isArray(data.events) ? data.events : [],
+    goals: Array.isArray(data.goals) ? data.goals : [],
     week: data.week || { start: today, end: today },
     today: today,
     parts: parts,
@@ -243,6 +248,159 @@ function nextFixedSlot(c, min) {
   return hit == null ? null : hit;
 }
 
+/* ---------- 기간 목표 · 명시된 시간 일정 ---------- */
+
+/** index.html 의 periodKey() 와 같은 기준(Asia/Seoul 날짜)으로 연·월·ISO 주 키를 만든다. */
+function periodKeys(p) {
+  function isoWeek(y, m, d) {
+    const base = Date.UTC(y, m - 1, d);
+    const dow = new Date(base).getUTCDay();                       // 0=일 … 6=토
+    const thu = base + (3 - ((dow + 6) % 7)) * 86400000;          // 그 주의 목요일
+    const ty = new Date(thu).getUTCFullYear();
+    const jan4 = Date.UTC(ty, 0, 4);
+    const jdow = new Date(jan4).getUTCDay();
+    const firstThu = jan4 + (3 - ((jdow + 6) % 7)) * 86400000;    // 1주차 목요일
+    return { y: ty, w: 1 + Math.round((thu - firstThu) / 604800000) };
+  }
+  const iw = isoWeek(p.y, p.m, p.d);
+  return {
+    year: String(p.y),
+    month: p.y + '-' + pad2(p.m),
+    week: iw.y + '-W' + pad2(iw.w)
+  };
+}
+
+const GOAL_DEFS = [
+  { type: 'year', label: '연간', cls: 'g-year' },
+  { type: 'month', label: '월간', cls: 'g-month' },
+  { type: 'week', label: '주간', cls: 'g-week' }
+];
+
+/** 최상단 한 행 3칸: 이번 기간의 연간·월간·주간 목표 */
+function renderGoals(c) {
+  const keys = periodKeys(c.parts);
+  const cells = [];
+  for (const d of GOAL_DEFS) {
+    const key = keys[d.type];
+    const list = c.goals.filter(function (g) {
+      if (!g || String(g.period_type || '') !== d.type) return false;
+      const k = String(g.period_key || '').trim();
+      if (!k) return false;
+      return k === key || (d.type === 'week' && k.indexOf(key) === 0);
+    }).sort(function (a, b) {
+      const sa = Number(a.sort_order) || 0, sb = Number(b.sort_order) || 0;
+      if (sa !== sb) return sa - sb;
+      return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+    });
+    const main = list.length ? list[0] : null;
+    cells.push('<div class="goal ' + d.cls + (main ? '' : ' none') + '">' +
+      '<span class="gl">' + d.label + '</span>' +
+      '<span class="gt">' + esc(main ? main.title : '미설정') +
+      (list.length > 1 ? '<i class="gm">+' + (list.length - 1) + '</i>' : '') + '</span></div>');
+  }
+  return { cells: cells.join('') };
+}
+
+/**
+ * 오늘 시간이 따로 명시된 항목. 고정 만다라트 시간표(timetable_fixed)는 여기에 넣지 않는다.
+ *   ① 오늘 캘린더 일정 중 start_time 이 있는 것
+ *   ② 오늘 To-do 중 due_at 이 있는 것
+ *   ③ 오늘 timetable_entries 중 todo/일정/detail/extra 가 채워진 슬롯
+ */
+function explicitItems(c) {
+  const out = [];
+  const seen = new Set();
+  function push(item) {
+    if (item.key && seen.has(item.key)) return;
+    if (item.key) seen.add(item.key);
+    out.push(item);
+  }
+  function todoItem(t, min, time) {
+    return {
+      key: 'td:' + t.id, min: min, time: time, title: t.title || '',
+      sub: (t.status === 'completed') ? '완료' : '',
+      kind: 'todo', id: t.id, xp: t.xp, done: t.status === 'completed',
+      dur: Number(t.duration_minutes) > 0 ? Number(t.duration_minutes) : 30
+    };
+  }
+  function eventItem(e, min, time) {
+    return {
+      key: 'ev:' + e.id, min: min, time: time, title: e.title || '',
+      sub: String(e.memo || '').trim(), kind: 'event', dur: 30
+    };
+  }
+
+  for (const e of c.events) {
+    const sd = String(e.event_date || '').slice(0, 10);
+    const ed = String(e.end_date || sd).slice(0, 10);
+    const covers = sd === c.today || (sd < c.today && ed >= c.today);
+    if (!covers) continue;
+    const m = hhmm(e.start_time);
+    if (m == null) continue;
+    push(eventItem(e, m, slice5(e.start_time)));
+  }
+
+  for (const t of c.todos) {
+    if (t.active === false) continue;
+    if (t.todo_date !== c.today) continue;
+    if (['cancelled', 'postponed'].includes(t.status || 'pending')) continue;
+    if (!t.due_at) continue;
+    const d = new Date(t.due_at);
+    if (Number.isNaN(d.getTime())) continue;
+    const p = kstParts(d);
+    if (p.date !== c.today) continue;
+    push(todoItem(t, p.min, slotLabel(p.min)));
+  }
+
+  for (const en of c.entries) {
+    const mins = hhmm(en.slot_time);
+    if (mins == null) continue;
+    const tids = (Array.isArray(en.todo_ids) ? en.todo_ids : []).map(String);
+    const eids = (Array.isArray(en.calendar_event_ids) ? en.calendar_event_ids : []).map(String);
+    const detail = String(en.detail_text || '').trim();
+    const extra = String(en.extra_text || '').trim();
+    if (!tids.length && !eids.length && !detail && !extra) continue;
+    if (detail || extra) {
+      push({
+        key: 'en:' + en.id, min: mins, time: slotLabel(mins), title: detail || extra,
+        sub: detail && extra ? extra : '', kind: 'time', dur: 30
+      });
+    }
+    for (const id of eids) {
+      const ev = c.events.find(function (q) { return String(q.id) === id; });
+      if (ev) push(eventItem(ev, mins, slice5(ev.start_time) || slotLabel(mins)));
+    }
+    for (const id of tids) {
+      const td = c.todos.find(function (q) { return String(q.id) === id; });
+      if (td) push(todoItem(td, mins, slotLabel(mins)));
+    }
+  }
+
+  out.sort(function (a, b) {
+    if (a.min !== b.min) return a.min - b.min;
+    return String(a.title).localeCompare(String(b.title));
+  });
+  return out;
+}
+
+/** 명시된 시간 일정/업무 한 줄 — 왼쪽에 시각, 지난 것은 흐리게 */
+function timeRow(c, item) {
+  const dur = item.dur || 30;
+  const past = item.min + dur <= c.now && !item.done;
+  const live = !item.done && c.now >= item.min && c.now < item.min + dur;
+  const cls = 'ev' + (past ? ' past' : '') + (live ? ' live' : '') + (item.done ? ' done' : '');
+  const inner = '<span class="et">' + esc(item.time) + '</span>' +
+    (item.kind === 'todo' ? '<span class="box" aria-hidden="true"></span>' : '') +
+    '<span class="main"><span class="title">' + esc(item.title) + '</span>' +
+    (item.sub ? '<span class="sub">' + esc(String(item.sub).slice(0, 44)) + '</span>' : '') + '</span>';
+  if (item.kind === 'todo') {
+    return '<li class="row ' + cls + '" data-pin="1" role="button" tabindex="0" aria-pressed="' +
+      (item.done ? 'true' : 'false') + '" data-k="todo" data-id="' + esc(item.id) + '" data-xp="' +
+      (Math.round(Number(item.xp) || 0)) + '" data-prev="' + esc(item.done ? 'in_progress' : 'pending') + '">' + inner + '</li>';
+  }
+  return '<li class="row ' + cls + '" data-pin="1">' + inner + '</li>';
+}
+
 /* ---------- sections ---------- */
 
 function renderTop(c) {
@@ -264,6 +422,10 @@ function renderNow(c) {
   const min = c.now;
   const nx = nextFixedSlot(c, min);
   const nextTxt = nx != null ? slotLabel(nx) : '04:00';
+  /* 오늘 시간이 명시된 일정·업무를 먼저 깔고, 지금 30분 슬롯의 고정 과업은 뒤에 보조로 붙인다. */
+  const explicit = explicitItems(c);
+  const explicitTodo = new Set();
+  for (const it of explicit) if (it.kind === 'todo') explicitTodo.add(String(it.id));
   let label = '지금 할 일', chip = '', mode = 'now', slotMin = null;
 
   if (min < DAY_FIRST) {
@@ -276,7 +438,7 @@ function renderNow(c) {
     chip = slotLabel(slotMin) + '–' + slotLabel(slotMin + 30);
   }
 
-  if (mode === 'after') {
+  if (mode === 'after' && !explicit.length) {
     const daily = dailyTasks(c);
     const done = daily.filter(function (t) { return isDone(c, t.id); }).length;
     const left = c.todos.filter(function (t) {
@@ -289,12 +451,24 @@ function renderNow(c) {
     return { label: label, chip: '', hiddenChip: true, cnt: '', rows: [], empty: empty, hiddenEmpty: false, hiddenList: true };
   }
 
-  const items = slotItems(c, slotMin);
   const rows = [];
-  for (const t of items.tasks) rows.push(taskRow(c, t));
-  for (const t of items.todos) rows.push(todoRow(c, t));
-  const total = rows.length;
+  for (const it of explicit) rows.push(timeRow(c, it));
 
+  if (mode !== 'after') {
+    const items = slotItems(c, slotMin);
+    let extra = 0;
+    for (const t of items.tasks) {
+      if (extra >= NOW_FIXED_MAX) break;
+      rows.push(taskRow(c, t)); extra++;
+    }
+    for (const t of items.todos) {
+      if (extra >= NOW_FIXED_MAX) break;
+      if (explicitTodo.has(String(t.id))) continue;
+      rows.push(todoRow(c, t)); extra++;
+    }
+  }
+
+  const total = rows.length;
   let empty = '';
   if (!total) {
     empty = mode === 'before'
@@ -304,10 +478,10 @@ function renderNow(c) {
 
   return {
     label: label,
-    chip: chip,
-    hiddenChip: !chip,
+    chip: mode === 'after' ? '' : chip,
+    hiddenChip: mode === 'after' || !chip,
     cnt: total ? total + '개' : '',
-    rows: rows.slice(0, NOW_MAX),
+    rows: rows,
     empty: empty,
     hiddenEmpty: total > 0,
     hiddenList: total === 0
@@ -359,7 +533,7 @@ function renderWeek(c) {
     rows.push('<li class="wrow' + (isToday ? ' today' : '') + (past ? ' past' : '') + '"' +
       (past ? ' data-past="1"' : '') + '>' +
       '<span class="wd2">' + pad2(p.m) + '/' + pad2(p.d) + '<em>' + WEEK[p.dow] + '</em></span>' +
-      (time ? '<span class="wt">' + esc(time) + '</span>' : '') +
+      '<span class="wt">' + esc(time) + '</span>' +
       '<span class="wtt">' + esc(multi + (e.title || '')) + '</span></li>');
   }
   const wk = c.week || { start: c.today, end: c.today };
@@ -455,12 +629,12 @@ const CSS = [
 '  --bg:#0a0e14; --card:#151c26; --card2:#18202b; --line:#232e3b; --line2:#2b3644;',
 '  --text:#f2f6fb; --muted:#93a2b6; --dim:#7f8fa3;',
 '  --accent:#8fa4ff; --accent2:#b58cff; --good:#4fd8a4; --danger:#ff7d88;',
-'  --top:max(36px,10.5vh); --gap:5px; --cpad:5px; --rgap:3px; --rh:25px; --wh:21px; --hh:14px; --agap:3px;',
+'  --top:max(36px,10.5vh); --gap:5px; --cpad:5px; --rgap:3px; --rh:25px; --wh:22px; --hh:14px; --agap:3px;',
 '  --rfont:12.5px; --hfont:9.5px; --sfont:8.5px; --mfont:8px; --mini:18px; --w1:38px; --w2:32px;',
 '}',
-'html.dense{--top:max(34px,10.5vh);--gap:4px;--cpad:4px;--rgap:2px;--rh:23px;--wh:19px;--hh:13px;--agap:3px;--rfont:12px;--hfont:9px;--sfont:8px;--mfont:7.6px;--mini:16px;--w1:36px;--w2:30px}',
-'html.denser{--top:max(32px,10.5vh);--gap:3px;--cpad:3px;--rgap:2px;--rh:20px;--wh:17px;--hh:12px;--agap:2px;--rfont:11.5px;--hfont:8.5px;--sfont:7.5px;--mfont:7.2px;--mini:14px;--w1:34px;--w2:28px}',
-'html.ultra{--top:max(30px,10.5vh);--gap:2px;--cpad:2px;--rgap:1px;--rh:16px;--wh:16px;--hh:9px;--agap:2px;--rfont:10.5px;--hfont:8px;--sfont:7px;--mfont:6.8px;--mini:12px;--w1:36px;--w2:27px}',
+'html.dense{--top:max(34px,10.5vh);--gap:4px;--cpad:4px;--rgap:2px;--rh:23px;--wh:20px;--hh:13px;--agap:3px;--rfont:12px;--hfont:9px;--sfont:8px;--mfont:7.6px;--mini:16px;--w1:36px;--w2:30px}',
+'html.denser{--top:max(32px,10.5vh);--gap:3px;--cpad:3px;--rgap:2px;--rh:20px;--wh:18px;--hh:12px;--agap:2px;--rfont:11.5px;--hfont:8.5px;--sfont:7.5px;--mfont:7.2px;--mini:14px;--w1:34px;--w2:28px}',
+'html.ultra{--top:max(30px,10.5vh);--gap:2px;--cpad:2px;--rgap:1px;--rh:16px;--wh:17px;--hh:9px;--agap:2px;--rfont:10.5px;--hfont:8px;--sfont:7px;--mfont:6.8px;--mini:12px;--w1:36px;--w2:27px}',
 '*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}',
 'html,body{margin:0;padding:0;height:100%}',
 'body{background:radial-gradient(120% 55% at 50% 0%,#17202c 0%,#0a0e14 58%,#080b10 100%);',
@@ -481,6 +655,23 @@ const CSS = [
 '.track{flex:none;height:3px;background:#111823;border:1px solid #1c2531;border-radius:99px;overflow:hidden;margin:0 1px}',
 '.track i{display:block;height:100%;width:0;border-radius:99px;',
 '  background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .35s ease}',
+'/* 최상단 목표 바 — 연간·월간·주간을 한 행 3칸으로 */',
+'.goals{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}',
+'.goal{min-width:0;display:flex;flex-direction:column;gap:1px;padding:2px 5px 3px;border-radius:8px;',
+'  background:linear-gradient(180deg,#161f2a,#111925);border:1px solid var(--line);border-left-width:2px}',
+'.goal .gl{font-size:8px;font-weight:800;letter-spacing:.06em;color:var(--muted);line-height:1.1}',
+'.goal .gt{display:flex;align-items:baseline;gap:2px;min-width:0;font-size:var(--rfont);font-weight:800;',
+'  line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+'.goal .gt i.gm{flex:none;font-style:normal;font-size:8px;font-weight:800;color:#cfdaea;',
+'  background:#22303f;border-radius:4px;padding:0 3px;line-height:10px}',
+'.goal.none .gt{color:#5d6b7e;font-weight:700}',
+'.goal.g-year{border-left-color:#8fa4ff}',
+'.goal.g-month{border-left-color:#b58cff}',
+'.goal.g-week{border-left-color:#4fd8a4}',
+'html.dense .goal{padding:1px 4px 2px}',
+'html.denser .goal{padding:1px 4px 2px;gap:0}',
+'html.ultra .goal{padding:0 4px 1px;gap:0;border-radius:6px}',
+'html.ultra .goal .gl{font-size:7px;line-height:1.05}',
 '.card{flex:0 0 auto;display:flex;flex-direction:column;overflow:hidden;',
 '  background:linear-gradient(180deg,var(--card),#121821);border:1px solid var(--line);',
 '  border-radius:12px;padding:var(--cpad);box-shadow:0 6px 16px #00000026}',
@@ -518,11 +709,20 @@ const CSS = [
 '  font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}',
 '.empty b{color:#cfdaea;font-weight:800}',
 '.empty .dot{color:#4a5768}',
-'/* 이번 주 캘린더 — 2열 컴팩트 그리드: 일주일 일정이 4줄 높이에 다 들어간다 */',
-'#weekList{overflow:hidden;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));',
-'  gap:var(--rgap) 4px;align-content:start;min-width:0}',
-'.wrow{height:var(--wh);display:grid;grid-template-columns:auto auto minmax(0,1fr);',
-'  align-items:center;gap:0 3px;padding:0 3px;border-radius:5px;border-left:2px solid transparent;',
+'/* 지금 할 일 — 오늘 시간이 명시된 일정·업무 (왼쪽 시각, 지난 것은 흐리게) */',
+'.row.ev{border-left-color:#3b4a60;background:#141d28}',
+'.row.ev .et{flex:none;font-size:10px;font-weight:800;color:#a9b8cc;font-variant-numeric:tabular-nums;',
+'  letter-spacing:-.2px;line-height:1}',
+'.row.ev .title{font-weight:800}',
+'.row.ev.live{border-left-color:var(--accent);background:#1a2634}',
+'.row.ev.live .et{color:#e4ecf8}',
+'.row.ev.past{opacity:.48}',
+'html.ultra .row.ev .sub{display:none}',
+'html.denser .row.ev .et,html.ultra .row.ev .et{font-size:9px}',
+'/* 이번 주 캘린더 — 1열: 일정 하나가 한 줄, 날짜·시간·제목이 시원하게 읽힌다 */',
+'#weekList{overflow:hidden;display:flex;flex-direction:column;gap:var(--rgap);min-width:0}',
+'.wrow{height:var(--wh);display:grid;grid-template-columns:52px 30px minmax(0,1fr);',
+'  align-items:center;gap:0 5px;padding:0 5px;border-radius:5px;border-left:2px solid transparent;',
 '  font-size:var(--rfont);line-height:1.1;overflow:hidden;min-width:0}',
 '.wrow>.wd2{grid-column:1;justify-self:start}',
 '.wrow>.wt{grid-column:2;justify-self:start}',
@@ -530,13 +730,16 @@ const CSS = [
 '.wrow.today{background:#1b2532;border-left-color:var(--accent)}',
 '.wrow.today .wd2{color:#dfe8f8}',
 '.wrow.past{opacity:.5}',
-'.wd2{font-size:9px;font-weight:800;color:#a9b8cc;font-variant-numeric:tabular-nums;white-space:nowrap;',
+'.wd2{font-size:9.5px;font-weight:800;color:#a9b8cc;font-variant-numeric:tabular-nums;white-space:nowrap;',
 '  font-family:system-ui,sans-serif;letter-spacing:-.2px}',
-'.wd2 em{font-style:normal;font-size:7.5px;font-weight:700;color:#7d8ca0;margin-left:1px}',
+'.wd2 em{font-style:normal;font-size:8px;font-weight:700;color:#7d8ca0;margin-left:1px}',
 '.wrow.today .wd2 em{color:var(--accent)}',
-'.wt{font-size:8.5px;color:#8fa0b5;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.2px}',
-'.wtt{font-size:calc(var(--rfont) - 1px);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.2px}',
+'.wt{font-size:9px;color:#8fa0b5;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.2px}',
+'.wtt{font-size:calc(var(--rfont) - .5px);font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.2px}',
+'html.denser .wrow,html.ultra .wrow{grid-template-columns:46px 27px minmax(0,1fr);gap:0 4px;padding:0 4px}',
+'html.denser .wd2{font-size:9px}html.ultra .wd2{font-size:8.5px}',
 'html.ultra .wrow .wt{display:none}',
+'html.ultra .wrow{grid-template-columns:52px minmax(0,1fr)}',
 'html.ultra .track{display:none}',
 '/* 만다라트 9×9: 영역 3×3 안에 세부 과업 8개 + 가운데 영역 칸 */',
 '.m9{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));',
@@ -726,7 +929,7 @@ const CLIENT_SCRIPT = [
 '  /* ---- 높이 맞춤: 네 섹션은 항상 남기고, 넘칠 때만 To-do·캘린더를 번갈아 줄인다 ---- */',
 '  var nowList=document.getElementById("nowList"),todoList=document.getElementById("todoList"),weekList=document.getElementById("weekList");',
 '  var m9=document.getElementById("m9");',
-'  var MIN_TODO=3,MIN_WEEK=2;',
+'  var MIN_TODO=3;',
 '  function kids(el){return el?[].slice.call(el.children):[];}',
 '  function shown(el){return kids(el).filter(function(x){return !x.hidden;});}',
 '  function cssNum(n){return parseFloat(getComputedStyle(html).getPropertyValue(n))||0;}',
@@ -747,14 +950,22 @@ const CLIENT_SCRIPT = [
 '    if(!t)t=w[w.length-1];',
 '    t.hidden=true;',
 '  }',
+'  /* 지금 할 일 목록에서 숨길 수 있는 것은 고정 만다라 과업뿐이다. 오늘 시간이 명시된 일정·업무',
+'     (data-pin=1)는 폭이 모자라도 잘리지 않게 남긴다. */',
+'  function dropNow(n){',
+'    for(var i=n.length-1;i>=0;i--){',
+'      if(n[i].getAttribute("data-pin")!=="1"){n[i].hidden=true;return true;}',
+'    }',
+'    return false;',
+'  }',
 '  var turn=0;',
-'  /* 캘린더는 2열 그리드라 7건이 4줄에 들어간다. 먼저 밀도 단계를 올려가며 To-do·지금 할 일만',
-'     줄여 보고, 그래도 넘치는 아주 작은 위젯에서만 캘린더를(최소 2건) 줄인다. */',
+'  /* 캘린더는 1열이라 일정 수만큼 줄을 쓴다. 먼저 밀도 단계를 올려가며 To-do만 줄이고, 지금 할 일의',
+'     고정 과업을 그다음에 줄인다. 아주 작은 위젯에서만 캘린더(지난 일정부터)를 줄인다. */',
 '  function dropOne(tMin,weekToo){',
 '    var t=shown(todoList),n=shown(nowList),w=shown(weekList);',
 '    if(t.length>tMin){t[t.length-1].hidden=true;return true;}',
-'    if(n.length>1){n[n.length-1].hidden=true;return true;}',
-'    if(weekToo&&w.length>MIN_WEEK){dropWeek(w,MIN_WEEK);return true;}',
+'    if(dropNow(n)) return true;',
+'    if(weekToo&&w.length>1){dropWeek(w,1);return true;}',
 '    return false;',
 '  }',
 '  function resetRows(){',
@@ -779,15 +990,17 @@ const CLIENT_SCRIPT = [
 '      resetRows();',
 '      if(fitLevel(MIN_TODO,false)){tuneFont();return;}',
 '    }',
-'    /* 캘린더를 한 건도 숨기지 않으려고 만다라트 몫을 32%까지 낮춰 한 번 더 맞춰 본다. */',
+'    /* 이번 주 일정을 한 건도 숨기지 않으려고 만다라트 몫을 30%까지 낮춰 한 번 더 맞춰 본다. */',
 '    html.className="ultra";',
 '    resetRows();',
-'    if(fitLevel(MIN_TODO,false,0.32)){tuneFont();return;}',
-'    /* 아주 작은 위젯: 밀도를 더 올릴 수 없으니 캘린더를 줄인다 */',
+'    if(fitLevel(MIN_TODO,false,0.30)){tuneFont();return;}',
 '    resetRows();',
-'    if(fitLevel(MIN_TODO,true)){tuneFont();return;}',
-'    if(fitLevel(MIN_TODO-1,true)){tuneFont();return;}',
-'    fitLevel(1,true);',
+'    if(fitLevel(2,false,0.24)){tuneFont();return;}',
+'    /* 아주 작은 위젯: To-do를 더 줄이고, 그래도 넘치면 지난 일정부터 캘린더를 줄인다 */',
+'    resetRows();',
+'    if(fitLevel(1,true,0.20)){tuneFont();return;}',
+'    resetRows();',
+'    fitLevel(1,true,0.16);',
 '    if(window.scrollY)window.scrollTo(0,0);',
 '    tuneFont();',
 '  }',
@@ -815,6 +1028,7 @@ function head(title) {
 
 function widgetHtml(c) {
   const top = renderTop(c);
+  const goals = renderGoals(c);
   const now = renderNow(c);
   const todos = renderTodos(c);
   const week = renderWeek(c);
@@ -827,6 +1041,8 @@ function widgetHtml(c) {
     '    <div class="stat" id="kStat"><b>' + top.done + '/' + top.total + '</b><span class="dot">·</span><b>' + fmtNum(top.xp) + ' XP</b></div>\n' +
     '  </header>\n' +
     '  <div class="track"><i id="bar" style="width:' + top.pct + '%"></i></div>\n' +
+    '\n' +
+    '  <section class="goals" id="goals" aria-label="연간·월간·주간 목표">' + goals.cells + '</section>\n' +
     '\n' +
     '  <section class="card" id="secNow">\n' +
     '    <div class="head">\n' +

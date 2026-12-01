@@ -177,8 +177,8 @@ async function fetchWidgetData() {
     sbGet(cfg, 'daily_todos?select=id,title,status,urgency,xp,todo_date,active,due_at,duration_minutes,created_at&user_id=eq.' + uid + '&todo_date=eq.' + today + '&limit=' + PAGE),
     // 5) 고정 시간표
     sbGet(cfg, 'timetable_fixed?select=slot_time,task_ids&user_id=eq.' + uid),
-    // 6) 오늘 시간표 배치
-    sbGet(cfg, 'timetable_entries?select=slot_time,task_ids,todo_ids,detail_text,extra_text&user_id=eq.' + uid + '&entry_date=eq.' + today),
+    // 6) 오늘 시간표 배치 (연결된 캘린더 일정까지)
+    sbGet(cfg, 'timetable_entries?select=slot_time,task_ids,todo_ids,detail_text,extra_text,calendar_event_ids&user_id=eq.' + uid + '&entry_date=eq.' + today),
     // 7) 운동 루틴
     sbGet(cfg, 'workout_routines?select=name,max_value&user_id=eq.' + uid + '&active=eq.true&order=sort_order.asc'),
     // 8) 이번 주 일정
@@ -187,7 +187,10 @@ async function fetchWidgetData() {
     // 9~11) 누적 XP
     sumColumn(cfg, 'task_records?select=xp_earned&user_id=eq.' + uid),
     sumColumn(cfg, 'goal_records?select=xp_earned&user_id=eq.' + uid),
-    sumColumn(cfg, 'daily_todos?select=xp&user_id=eq.' + uid + '&status=eq.completed')
+    sumColumn(cfg, 'daily_todos?select=xp&user_id=eq.' + uid + '&status=eq.completed'),
+    // 12) 연·월·주 목표 (period_key 로 이번 기간을 골라 쓴다)
+    sbGet(cfg, 'goals?select=id,period_type,period_key,title,xp,sort_order,active,created_at&user_id=eq.' + uid +
+      '&active=eq.true&period_type=in.(year,month,week)&order=sort_order.asc,created_at.asc')
   ]);
 
   const settings = Array.isArray(results[0]) ? results[0][0] : results[0];
@@ -208,7 +211,8 @@ async function fetchWidgetData() {
     fixed: results[5] || [],
     entries: results[6] || [],
     workouts: results[7] || [],
-    events: results[8] || []
+    events: results[8] || [],
+    goals: results[12] || []
   };
 }
 
